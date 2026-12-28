@@ -1,0 +1,518 @@
+
+import React, { useEffect, useState } from "react";
+import { supabase } from "./supabase";
+import {
+  Home, Search, PlusSquare, User, Heart, MessageCircle,
+  Bookmark, Share2, LogIn, X, Upload, Volume2, VolumeX
+} from "lucide-react";
+
+export default function App() {
+  const [session, setSession] = useState(null);
+  const [videos, setVideos] = useState([]);
+  const [likes, setLikes] = useState({});
+  const [liked, setLiked] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [showAuth, setShowAuth] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [username, setUsername] = useState("");
+  const [mode, setMode] = useState("login");
+  const [caption, setCaption] = useState("");
+  const [file, setFile] = useState(null);
+  const [uploading, setUploading] = useState(false);
+  const [activeTab, setActiveTab] = useState("home");
+  const [commentVideo, setCommentVideo] = useState(null);
+  const [comments, setComments] = useState([]);
+  const [newComment, setNewComment] = useState("");
+  const [muted, setMuted] = useState(true);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange(
+      (_event, session) => setSession(session)
+    );
+
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    loadVideos();
+  }, []);
+
+  useEffect(() => {
+    if (session && videos.length) loadLikes();
+  }, [session, videos]);
+
+  // Automatic video playback while scrolling
+  useEffect(() => {
+    const feed = document.querySelector(".feed");
+    if (!feed) return;
+
+    const videoElements = feed.querySelectorAll("video");
+
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        const video = entry.target;
+
+        if (entry.isIntersecting) {
+          video.play().catch(() => {});
+        } else {
+          video.pause();
+        }
+      });
+    }, {
+      root: feed,
+      threshold: 0.65
+    });
+
+    videoElements.forEach(video => observer.observe(video));
+
+    return () => observer.disconnect();
+  }, [videos, activeTab]);
+
+  async function loadVideos() {
+    setLoading(true);
+
+    const { data, error } = await supabase
+      .from("videos")
+      .select("*, profiles(username, display_name, avatar_url)")
+      .order("created_at", { ascending: false });
+
+    if (!error) setVideos(data || []);
+    else console.error(error);
+
+    setLoading(false);
+  }
+
+  async function loadLikes() {
+    const { data, error } = await supabase
+      .from("likes")
+      .select("video_id,user_id");
+
+    if (error) {
+      console.error(error);
+      return;
+    }
+
+    const counts = {};
+    const mine = {};
+
+    data.forEach(like => {
+      counts[like.video_id] = (counts[like.video_id] || 0) + 1;
+
+      if (like.user_id === session?.user.id) {
+        mine[like.video_id] = true;
+      }
+    });
+
+    setLikes(counts);
+    setLiked(mine);
+  }
+
+  async function toggleLike(videoId) {
+    if (!session) return setShowAuth(true);
+
+    const wasLiked = !!liked[videoId];
+
+    setLiked(prev => ({ ...prev, [videoId]: !wasLiked }));
+    setLikes(prev => ({
+      ...prev,
+      [videoId]: Math.max(0, (prev[videoId] || 0) + (wasLiked ? -1 : 1))
+    }));
+
+    let result;
+
+    if (wasLiked) {
+      result = await supabase
+        .from("likes")
+        .delete()
+        .eq("video_id", videoId)
+        .eq("user_id", session.user.id);
+    } else {
+      result = await supabase.from("likes").insert({
+        user_id: session.user.id,
+        video_id: videoId
+      });
+    }
+
+    if (result.error) {
+      console.error(result.error);
+      await loadLikes();
+    }
+  }
+
+  async function openComments(video) {
+    setCommentVideo(video);
+    setComments([]);
+
+    const { data, error } = await supabase
+      .from("comments")
+      .select("*, profiles(username)")
+      .eq("video_id", video.id)
+      .order("created_at", { ascending: true });
+
+    if (error) {
+      console.error(error);
+      alert("Couldn't load comments: " + error.message);
+      return;
+    }
+
+    setComments(data || []);
+  }
+
+  async function postComment(e) {
+    e.preventDefault();
+
+    if (!session) return setShowAuth(true);
+    if (!newComment.trim() || !commentVideo) return;
+
+    const { error } = await supabase.from("comments").insert({
+      user_id: session.user.id,
+      video_id: commentVideo.id,
+      content: newComment.trim()
+    });
+
+    if (error) {
+      alert(error.message);
+      return;
+    }
+
+    setNewComment("");
+    await openComments(commentVideo);
+  }
+
+  async function saveVideo(videoId) {
+    if (!session) return setShowAuth(true);
+
+    const { error } = await supabase.from("saved_videos").insert({
+      user_id: session.user.id,
+      video_id: videoId
+    });
+
+    if (error?.code === "23505") {
+      alert("Already saved!");
+    } else if (error) {
+      alert(error.message);
+    } else {
+      alert("Video saved!");
+    }
+  }
+
+  async function shareVideo(video) {
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: "Check out this Looply video",
+          text: video.caption || "Watch this on Looply",
+          url: video.video_url
+        });
+      } else {
+        await navigator.clipboard.writeText(video.video_url);
+        alert("Video link copied!");
+      }
+    } catch (error) {
+      if (error.name !== "AbortError") {
+        alert("Couldn't share this video.");
+      }
+    }
+  }
+
+  async function authenticate(e) {
+    e.preventDefault();
+
+    if (mode === "signup") {
+      const { error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: { data: { username } }
+      });
+
+      if (error) return alert(error.message);
+      alert("Account created! Check your email if confirmation is required.");
+    } else {
+      const { error } = await supabase.auth.signInWithPassword({
+        email, password
+      });
+
+      if (error) return alert(error.message);
+    }
+
+    setShowAuth(false);
+  }
+
+  async function uploadVideo(e) {
+    e.preventDefault();
+
+    if (!session) return setShowAuth(true);
+    if (!file) return alert("Choose a video first.");
+
+    setUploading(true);
+
+    const extension = file.name.split(".").pop();
+    const path = `${session.user.id}/${crypto.randomUUID()}.${extension}`;
+
+    const { error: uploadError } = await supabase.storage
+      .from("videos")
+      .upload(path, file, { contentType: file.type });
+
+    if (uploadError) {
+      alert(uploadError.message);
+      setUploading(false);
+      return;
+    }
+
+    const { data } = supabase.storage.from("videos").getPublicUrl(path);
+
+    const { error } = await supabase.from("videos").insert({
+      user_id: session.user.id,
+      video_url: data.publicUrl,
+      caption
+    });
+
+    if (error) {
+      alert(error.message);
+    } else {
+      setCaption("");
+      setFile(null);
+      setActiveTab("home");
+      await loadVideos();
+    }
+
+    setUploading(false);
+  }
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <h1>looply<span>.</span></h1>
+        <button className="login-button" onClick={() => setShowAuth(true)}>
+          {session ? "Account" : <><LogIn size={17}/> Log in</>}
+        </button>
+      </header>
+
+      <main>
+        {activeTab === "home" && (
+          <section>
+            <div className="feed-heading">
+              <h2>For You</h2>
+              <p>Discover what's happening</p>
+            </div>
+
+            {loading ? (
+              <p className="empty">Loading videos...</p>
+            ) : videos.length === 0 ? (
+              <div className="empty">
+                <h2>Your feed starts here</h2>
+                <p>Be the first to upload something!</p>
+                <button onClick={() => setActiveTab("upload")}>
+                  Upload a video
+                </button>
+              </div>
+            ) : (
+              <div className="feed">
+                {videos.map(video => (
+                  <article className="video-card" key={video.id}>
+                    <video
+                      src={video.video_url}
+                      loop
+                      muted={muted}
+                      playsInline
+                      preload="metadata"
+                    />
+
+                    <div className="video-info">
+                      <strong>
+                        @{video.profiles?.username || "user"}
+                      </strong>
+                      <p>{video.caption}</p>
+                    </div>
+
+                    <div className="video-actions">
+                      <button
+                        className={liked[video.id] ? "liked" : ""}
+                        onClick={() => toggleLike(video.id)}
+                      >
+                        <Heart fill={liked[video.id] ? "#ff398b" : "none"}/>
+                        <small>{likes[video.id] || 0}</small>
+                      </button>
+
+                      <button onClick={() => openComments(video)}>
+                        <MessageCircle/>
+                      </button>
+
+                      <button onClick={() => saveVideo(video.id)}>
+                        <Bookmark/>
+                      </button>
+
+                      <button onClick={() => shareVideo(video)}>
+                        <Share2/>
+                      </button>
+
+                      <button onClick={() => setMuted(!muted)}>
+                        {muted ? <VolumeX/> : <Volume2/>}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {activeTab === "search" && (
+          <section className="page">
+            <h2>Discover</h2>
+            <p>Find your next favorite video.</p>
+            <input placeholder="Search coming soon..." disabled/>
+          </section>
+        )}
+
+        {activeTab === "upload" && (
+          <section className="page">
+            <h2>Upload a video</h2>
+            <form onSubmit={uploadVideo} className="upload-form">
+              <label className="file-picker">
+                <Upload size={32}/>
+                <span>{file ? file.name : "Choose a video"}</span>
+                <input
+                  type="file"
+                  accept="video/*"
+                  onChange={e => setFile(e.target.files[0])}
+                />
+              </label>
+
+              <textarea
+                placeholder="Write a caption..."
+                value={caption}
+                onChange={e => setCaption(e.target.value)}
+              />
+
+              <button disabled={uploading}>
+                {uploading ? "Uploading..." : "Post video"}
+              </button>
+            </form>
+          </section>
+        )}
+
+        {activeTab === "profile" && (
+          <section className="page">
+            <User size={45}/>
+            <h2>{session ? session.user.email : "Your profile"}</h2>
+            {session ? (
+              <button onClick={() => supabase.auth.signOut()}>
+                Log out
+              </button>
+            ) : (
+              <button onClick={() => setShowAuth(true)}>
+                Create account
+              </button>
+            )}
+          </section>
+        )}
+      </main>
+
+      <nav className="bottom-nav">
+        <button onClick={() => setActiveTab("home")}>
+          <Home/><span>Home</span>
+        </button>
+        <button onClick={() => setActiveTab("search")}>
+          <Search/><span>Discover</span>
+        </button>
+        <button className="upload-nav" onClick={() => setActiveTab("upload")}>
+          <PlusSquare/><span>Upload</span>
+        </button>
+        <button onClick={() => setActiveTab("profile")}>
+          <User/><span>Profile</span>
+        </button>
+      </nav>
+
+      {commentVideo && (
+        <div className="comments-backdrop" onClick={() => setCommentVideo(null)}>
+          <section
+            className="comments-panel"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="comments-header">
+              <h2>Comments</h2>
+              <button onClick={() => setCommentVideo(null)}><X/></button>
+            </div>
+
+            <div className="comments-list">
+              {comments.length === 0 ? (
+                <p className="no-comments">No comments yet. Start the conversation!</p>
+              ) : comments.map(comment => (
+                <div className="comment" key={comment.id}>
+                  <strong>@{comment.profiles?.username || "user"}</strong>
+                  <p>{comment.content}</p>
+                </div>
+              ))}
+            </div>
+
+            <form className="comment-form" onSubmit={postComment}>
+              <input
+                value={newComment}
+                onChange={e => setNewComment(e.target.value)}
+                placeholder="Add a comment..."
+              />
+              <button type="submit">Post</button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {showAuth && (
+        <div className="modal-backdrop">
+          <form className="auth-modal" onSubmit={authenticate}>
+            <button
+              type="button"
+              className="close"
+              onClick={() => setShowAuth(false)}
+            >
+              <X/>
+            </button>
+
+            <h2>{mode === "login" ? "Welcome back" : "Join Looply"}</h2>
+
+            {mode === "signup" && (
+              <input
+                placeholder="Username"
+                value={username}
+                onChange={e => setUsername(e.target.value)}
+                required
+              />
+            )}
+
+            <input
+              type="email"
+              placeholder="Email"
+              value={email}
+              onChange={e => setEmail(e.target.value)}
+              required
+            />
+
+            <input
+              type="password"
+              placeholder="Password"
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              required
+            />
+
+            <button type="submit">
+              {mode === "login" ? "Log in" : "Sign up"}
+            </button>
+
+            <p onClick={() => setMode(mode === "login" ? "signup" : "login")}>
+              {mode === "login"
+                ? "Need an account? Sign up"
+                : "Already have an account? Log in"}
+            </p>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
